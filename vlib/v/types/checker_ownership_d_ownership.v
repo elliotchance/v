@@ -10245,6 +10245,7 @@ fn (mut tc TypeChecker) ownership_prescan_if_returns_in(fn_name string, node fla
 	if node.children_count > 1 {
 		then_id := tc.a.child(&node, 1)
 		mut then_owned, mut then_types := ownership_clone_prescan_branch(owned_locals, local_types)
+		tc.ownership_prescan_bind_guard(tc.a.child(&node, 0), local_types, mut then_types)
 		tc.ownership_prescan_returns_in(fn_name, then_id, param_names, mut then_owned, mut then_types)
 		if !tc.stmt_definitely_returns(then_id) {
 			branch_owned << then_owned
@@ -10439,6 +10440,21 @@ fn (mut tc TypeChecker) ownership_prescan_binding_type(id flat.NodeId, typ Type,
 		return
 	}
 	local_types[name] = typ
+}
+
+// ownership_prescan_bind_guard records the local of `if f := x {` if it holds a function, so that
+// `f()` in the branch is not a call of a function with that name.
+fn (mut tc TypeChecker) ownership_prescan_bind_guard(cond_id flat.NodeId, local_types map[string]Type, mut then_types map[string]Type) {
+	if !tc.valid_node_id(cond_id) { return }
+	cond := tc.a.node(cond_id)
+	if cond.kind != .decl_assign || cond.children_count != 2 { return }
+	source_id := tc.ownership_unwrap_expr(tc.a.child(cond, 1))
+	source_type := tc.ownership_prescan_field_chain_type(source_id, local_types) or {
+		tc.ownership_prescan_call_result_type(source_id, local_types) or { return }
+	}
+	if ownership_type_can_hold_fn(source_type) {
+		tc.ownership_prescan_binding_type(tc.a.child(cond, 0), source_type, mut then_types)
+	}
 }
 
 // The branch is discarded or merged while the source is still live. Its
@@ -12858,6 +12874,7 @@ fn (mut tc TypeChecker) ownership_prescan_if_expr_for_owned_calls(node flat.Node
 	if node.children_count > 1 {
 		then_id := tc.a.child(&node, 1)
 		mut then_owned, mut then_types := ownership_clone_prescan_branch(owned_locals, local_types)
+		tc.ownership_prescan_bind_guard(tc.a.child(&node, 0), local_types, mut then_types)
 		if tc.ownership_prescan_branch_tail_for_owned_calls(then_id, mut then_owned, mut then_types) {
 			result_owned = true
 		}
@@ -13464,6 +13481,25 @@ fn (mut tc TypeChecker) ownership_prescan_call_result_type(id flat.NodeId, local
 	return info.return_type
 }
 
+// ownership_type_can_hold_fn reports whether a local of type `typ` can be the callee of a call.
+// An `if` guard gives its local the type of the option. A type that is not known can be a function.
+fn ownership_type_can_hold_fn(typ Type) bool {
+	clean := unalias_type(typ)
+	return match clean {
+		FnType, Unknown { true }
+		OptionType { ownership_type_can_hold_fn(clean.base_type) }
+		ResultType { ownership_type_can_hold_fn(clean.base_type) }
+		else { false }
+	}
+}
+
+// ownership_local_hides_fn reports whether the scope has a parameter or a local called `name` that
+// holds a function. A call of `name` is then not a call of the function with that name.
+fn (tc &TypeChecker) ownership_local_hides_fn(name string) bool {
+	typ := tc.cur_scope.lookup_id(flat.source_type_id(name)) or { return false }
+	return ownership_type_can_hold_fn(typ)
+}
+
 fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types map[string]Type) ?CallInfo {
 	if node.children_count == 0 {
 		return none
@@ -13497,6 +13533,10 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 					return info
 				}
 			}
+			if local_type := local_types[fn_node.value] {
+				if ownership_type_can_hold_fn(local_type) { return none }
+			}
+			if tc.ownership_local_hides_fn(fn_node.value) { return none }
 			qname := tc.qualify_fn_name(fn_node.value)
 			if qname in tc.fn_ret_types {
 				info := tc.call_info(qname, false)
@@ -26976,6 +27016,7 @@ fn (tc &TypeChecker) ownership_call_name(id flat.NodeId) string {
 					return mapped
 				}
 			}
+			if tc.ownership_local_hides_fn(fn_node.value) { return '' }
 			return fn_node.value
 		}
 		.selector {
