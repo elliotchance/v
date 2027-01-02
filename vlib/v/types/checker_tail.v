@@ -21580,6 +21580,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	tc.end_prealloc_scope_paths(prealloc_paths)
 	$if ownership ? {
 		tc.ownership_end_branch_group()
+		tc.ownership_copy_read_conditional(id)
 	}
 	if value_context {
 		tc.check_if_value_requirements(id, node, then_id)

@@ -447,7 +447,9 @@ fn (mut t Transformer) autofree_receiver_is_fresh(receiver flat.NodeId) bool {
 	if !t.tc.ownership_fresh_argument(receiver, t.autofree_generic_return_spec(receiver, false)) {
 		return false
 	}
-	if t.tc.ownership_fresh_operator_result(receiver) { return true }
+	if t.tc.ownership_fresh_operator_result(receiver) || t.tc.ownership_fresh_conditional(receiver) {
+		return true
+	}
 	node := t.a.node(receiver)
 	// A concatenation or an interpolation, such as `'x${n}'.to_upper()`, is a new string.
 	if t.a.node(t.unwrap_parens(receiver)).kind in [.string_interp, .infix]

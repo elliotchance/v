@@ -2587,6 +2587,85 @@ fn (tc &TypeChecker) ownership_collect_literal_parts(id flat.NodeId, mut parts [
 	}
 }
 
+// ownership_copy_read_conditional copies the borrowed branches of the `if` or `match` expression
+// `id` if another branch is copied and the value is only read, such as
+// `(if c { x := f(); x.name } else { s }).len`. Then the reader can free the value of each branch.
+fn (mut tc TypeChecker) ownership_copy_read_conditional(id flat.NodeId) {
+	if !tc.autofree_mode || tc.ownership_checks_suppressed() || tc.ownership_cur_fn_is_manualfree()
+		|| !tc.ownership_match_copies_value(id) {
+		return
+	}
+	mut child_id := id
+	mut parent_id := tc.direct_parent_id(id)
+	for tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind in [.paren, .directive] {
+		child_id = parent_id
+		parent_id = tc.direct_parent_id(parent_id)
+	}
+	if !tc.valid_node_id(parent_id) { return }
+	parent := tc.a.node(parent_id)
+	is_read := match parent.kind {
+		.infix { parent.op in [.plus, .eq, .ne, .lt, .gt, .le, .ge] }
+		// `'${x}'` can be the same string as `x`.
+		.string_interp { parent.children_count > 1 }
+		.selector {
+			// Only a known method is proven to read its receiver.
+			call_id := tc.direct_parent_id(parent_id)
+			!tc.valid_node_id(call_id) || tc.a.node(call_id).kind != .call
+				|| tc.a.child(tc.a.node(call_id), 0) != parent_id || tc.resolved_call_name(call_id) != none
+		}
+		// Nothing frees the source of a slice.
+		.index { parent.value != 'range' && tc.a.child(parent, 0) == child_id }
+		// The first child of a call is the callee.
+		.call { tc.a.child(parent, 0) != child_id && tc.resolved_call_name(parent_id) != none }
+		else { false }
+	}
+	if !is_read { return }
+	typ := unalias_type(tc.resolve_type(id))
+	if typ is String {
+		tc.ownership_autofree_copy_retained_value(id, none)
+		tc.ownership_autofree_copy_retained_projection(id)
+	} else if typ is Array {
+		mut results := []flat.NodeId{}
+		tc.ownership_collect_branch_results(tc.ownership_unwrap_expr(id), mut results)
+		for result_id in results {
+			tc.ownership_autofree_clone_local_read(result_id)
+		}
+	}
+}
+
+// ownership_fresh_conditional is true if each branch of the `if` or `match` expression `id` gives
+// a new string or array, or a literal, so the reader of the value can free it.
+pub fn (mut tc TypeChecker) ownership_fresh_conditional(id flat.NodeId) bool {
+	if !tc.autofree_mode || tc.ownership == unsafe { nil } { return false }
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return false }
+	node := tc.a.nodes[int(clean_id)]
+	if node.kind !in [.if_expr, .match_stmt] || (node.kind == .if_expr && node.children_count < 3) {
+		return false
+	}
+	typ := unalias_type(tc.resolve_type(clean_id))
+	if typ is String { return tc.ownership_fresh_string_conditional(clean_id) }
+	if typ !is Array { return false }
+	mut results := []flat.NodeId{}
+	tc.ownership_collect_branch_results(clean_id, mut results)
+	for value_id in results {
+		result_id := tc.ownership_unwrap_expr(value_id)
+		if !tc.valid_node_id(result_id) { return false }
+		if action := tc.ownership.borrowed_projection_actions[int(result_id)] {
+			if action == .clone_value { continue }
+		}
+		is_fresh := match tc.a.node(result_id).kind {
+			.array_literal, .array_init {
+				tc.ownership_fresh_argument(result_id, OwnershipTemporaryCallSpec{})
+			}
+			.call { tc.ownership_temporary_call_is_fresh(result_id, OwnershipTemporaryCallSpec{}) }
+			else { false }
+		}
+		if !is_fresh { return false }
+	}
+	return results.len > 0
+}
+
 // ownership_match_copies_value is true if a branch of the `match` expression `id` gives a copy
 // of a variable or of a part of it.
 pub fn (tc &TypeChecker) ownership_match_copies_value(id flat.NodeId) bool {
@@ -18138,14 +18217,6 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 			continue
 		}
 		decl := tc.visible_mutation_fn_decl(call_name, '') or { return }
-		// A copied branch makes a temporary that the caller must drop. Give a
-		// borrowed string in a sibling branch the same independent lifetime.
-		if value_type is String && tc.a.node(value_id).kind in [.if_expr, .match_stmt]
-			&& tc.ownership_match_copies_value(value_id)
-			&& !tc.ownership_fresh_string_conditional(value_id) {
-			tc.ownership_autofree_copy_retained_value(value_id, none)
-			tc.ownership_autofree_copy_retained_projection(value_id)
-		}
 		if value_type is String && !info.has_receiver && info.name != ''
 			&& node.children_count == 2 && callee.kind == .ident
 			&& tc.ownership_frees_string_argument(decl.idx)

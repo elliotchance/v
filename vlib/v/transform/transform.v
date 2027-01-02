@@ -24600,6 +24600,9 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 		// So are pure constants such as `-1.2`: the prelude cannot change them, and a
 		// temp would fix an untyped literal's type before the re-dispatch converts it
 		// to the other operand's type (`res_f32()! == -1.2` compared as f64).
+		// The concatenation frees the new string of a conditional operand.
+		free_lhs := node.op == .plus && t.string_interp_part_is_fresh_conditional(infix_lhs_id)
+		free_rhs := node.op == .plus && t.string_interp_part_is_fresh_conditional(infix_rhs_id)
 		pending_start := t.pending_stmts.len
 		mut new_lhs := if lhs_is_value_branch {
 			t.materialize_value_branch_operand(infix_lhs_id)
@@ -24628,11 +24631,14 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 			&& !t.translated_fixed_array_pointer_lvalue(infix_lhs_id, infix_rhs_id) {
 			new_lhs = t.snapshot_expr_for_reuse(new_lhs)
 		}
+		if free_lhs && new_lhs != infix_lhs_id && t.pending_stmts.len > pending_start {
+			new_lhs = t.hoist_string_interp_part(new_lhs, false, t.a.nodes.len, true)
+		}
 		mut lhs_pending := []NodeId{}
 		if t.pending_stmts.len > pending_start {
 			lhs_pending = t.take_pending_since(pending_start)
 		}
-		new_rhs := if rhs_is_value_branch {
+		mut new_rhs := if rhs_is_value_branch {
 			t.materialize_value_branch_operand(infix_rhs_id)
 		} else if lhs_is_value_branch && !t.is_stable_expr_for_reuse(infix_rhs_id)
 			&& !t.is_pure_constant_expr(infix_rhs_id) {
@@ -24648,6 +24654,9 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 			}
 		} else {
 			infix_rhs_id
+		}
+		if free_rhs && new_rhs != infix_rhs_id && t.pending_stmts.len > pending_start {
+			new_rhs = t.hoist_string_interp_part(new_rhs, false, t.a.nodes.len, true)
 		}
 		if lhs_pending.len > 0 {
 			rhs_pending := t.take_pending_since(pending_start)
@@ -26056,7 +26065,9 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 	mut temps := []NodeId{cap: node.children_count}
 	mut hoisting := false
 	for i in 0 .. node.children_count {
-		fresh_or_value := t.string_interp_part_is_fresh_or_value(t.child(node, i))
+		part_id := t.child(node, i)
+		fresh_or_value := t.string_interp_part_is_fresh_or_value(part_id)
+			|| (node.children_count > 1 && t.string_interp_part_is_fresh_conditional(part_id))
 		mut part := t.transform_string_interp_part(t.child(node, i))
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
 			&& (t.tc.autofree_enabled()
@@ -26199,6 +26210,16 @@ fn (mut t Transformer) hoist_string_interp_part(part_id NodeId, multipart bool, 
 	name := t.new_temp(if fresh { 'interp_owned' } else { 'interp_part' })
 	t.pending_stmts << t.make_decl_assign_typed(name, part_id, flat.source_type_string)
 	return t.make_ident(name)
+}
+
+// string_interp_part_is_fresh_conditional is true for an `if` or `match` part whose value is a new
+// string, or a literal, in each branch. Nothing else frees the value.
+fn (mut t Transformer) string_interp_part_is_fresh_conditional(id NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || int(id) < 0
+		|| int(id) >= t.a.nodes.len {
+		return false
+	}
+	return t.tc.ownership_fresh_conditional(id) && t.tc.resolve_type(t.unwrap_parens(id)) is types.String
 }
 
 // string_interp_part_is_fresh_or_value reports a part `f() or { ... }`, `f()?` or

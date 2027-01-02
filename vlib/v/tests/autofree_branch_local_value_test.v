@@ -68,6 +68,66 @@ fn check_mixed() {
 	assert fallback == 'ff'
 }
 
+fn first_sum(parts []string) int {
+	return sum(parts[0])
+}
+
+fn use_read(k int, fallback string, parts []string) {
+	same := (if k == 0 {
+		item := new_item(2)
+		item.name
+	} else {
+		fallback
+	}) == 'nn'
+	assert same == (k == 0)
+	size := (match k {
+		0 {
+			fallback
+		}
+		else {
+			item := new_item(3)
+			item.name
+		}
+	}).len
+	assert size == if k == 0 { 2 } else { 3 }
+	letter := (if k == 0 {
+		item := new_item(2)
+		item.name
+	} else {
+		fallback
+	})[0]
+	assert letter == if k == 0 { `n` } else { `f` }
+	joined := fallback + (if k == 0 {
+		item := new_item(2)
+		item.name
+	} else {
+		fallback
+	}) + 'z'
+	assert joined == if k == 0 { 'ffnnz' } else { 'ffffz' }
+	text := '<\${if k == 0 {
+		item := new_item(2)
+		item.name
+	} else {
+		fallback
+	}}>'
+	assert text == if k == 0 { '<nn>' } else { '<ff>' }
+	assert first_sum(if k == 0 {
+		item := new_item(2)
+		item.parts
+	} else {
+		parts
+	}) == if k == 0 { 224 } else { 204 }
+}
+
+fn check_read() {
+	letters := [`f`, `f`]
+	fallback := letters.string()
+	parts := [letters.string()]
+	use_read(0, fallback, parts)
+	use_read(1, fallback, parts)
+	assert fallback == 'ff' && parts[0] == 'ff'
+}
+
 fn use_match(k int) {
 	assert sum(match k {
 		0 {
@@ -205,6 +265,9 @@ fn main() {
 	eprintln('BEGIN mixed')
 	check_mixed()
 	eprintln('END mixed')
+	eprintln('BEGIN read')
+	check_read()
+	eprintln('END read')
 	eprintln('BEGIN match')
 	use_match(0)
 	use_match(1)
@@ -262,7 +325,7 @@ fn test_autofree_branch_local_value() {
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
 		for name in ['if', 'match', 'nested', 'compared', 'stored', 'returned', 'literal', 'guard',
-			'returned_literal', 'mixed'] {
+			'returned_literal', 'mixed', 'read'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

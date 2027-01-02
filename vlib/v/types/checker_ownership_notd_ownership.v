@@ -437,3 +437,7 @@ pub fn (tc &TypeChecker) ownership_decl_returns_fresh_errors(_ int) bool {
 pub fn (tc &TypeChecker) ownership_match_copies_value(_ flat.NodeId) bool {
 	return false
 }
+
+pub fn (mut tc TypeChecker) ownership_fresh_conditional(_ flat.NodeId) bool {
+	return false
+}

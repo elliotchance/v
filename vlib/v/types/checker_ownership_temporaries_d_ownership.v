@@ -3284,7 +3284,8 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 // ownership_fresh_argument reports whether a temporary can own the argument's storage.
 // A dynamic function value can shadow a declaration with a fresh-return summary.
 pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
-	if tc.ownership_unwrapped_fresh_string(id) || tc.ownership_fresh_operator_result(id) {
+	if tc.ownership_unwrapped_fresh_string(id) || tc.ownership_fresh_operator_result(id)
+		|| tc.ownership_fresh_conditional(id) {
 		return true
 	}
 	// An explicit sum constructor shares its payload's storage just like an implicit
@@ -4293,7 +4294,8 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, 
 		}
 		break
 	}
-	if !has_field || !tc.ownership_temporary_call_is_fresh(source, spec) {
+	if !has_field || (!tc.ownership_temporary_call_is_fresh(source, spec)
+		&& !tc.ownership_fresh_conditional(source)) {
 		return none
 	}
 	owner_type := unalias_type(tc.resolve_type(source))
